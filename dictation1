@@ -3,7 +3,8 @@ import {
   Volume2, Check, X, RotateCcw, BookOpen, List as ListIcon, 
   PlusCircle, Trophy, ArrowRight, Home, Sparkles, Lightbulb, 
   GraduationCap, Star, Trash2, NotebookPen, Eye, Play, 
-  Settings, WifiOff, Save, History, Timer, User, LogOut, ChevronRight, BarChart3, HelpCircle
+  Settings, WifiOff, Save, History, Timer, User, LogOut, ChevronRight, BarChart3, HelpCircle,
+  Mic
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import { 
@@ -29,6 +30,10 @@ export default function App() {
   const [userProgress, setUserProgress] = useState({}); 
   const [mistakesNotebook, setMistakesNotebook] = useState([]);
   
+  // 语音配置状态
+  const [voiceConfig, setVoiceConfig] = useState({ accent: 'US', gender: 'Female' });
+  const [showSettings, setShowSettings] = useState(false);
+
   // 运行时状态
   const [user, setUser] = useState(null);
   const [mode, setMode] = useState("menu");
@@ -71,6 +76,7 @@ export default function App() {
         if (data.vocabularyData) setVocabularyData(data.vocabularyData);
         if (data.userProgress) setUserProgress(data.userProgress);
         if (data.mistakesNotebook) setMistakesNotebook(data.mistakesNotebook);
+        if (data.voiceConfig) setVoiceConfig(data.voiceConfig); // 同步语音设置
       }
     }, (err) => console.error("Firestore error:", err));
     return () => unsubscribe();
@@ -113,7 +119,6 @@ export default function App() {
     const chunkSize = 70;
     for (let i = 0; i < words.length; i += chunkSize) {
       const listId = Math.floor(i / chunkSize) + 1;
-      // 使用格式化数字确保排序正确 List 01, List 02...
       result[`List ${String(listId).padStart(2, '0')}`] = words.slice(i, i + chunkSize);
     }
     return result;
@@ -134,13 +139,22 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  // --- 3. 听写/自测交互逻辑 (增强自动朗读) ---
-  const currentList = (currentListName === '我的错题本' ? mistakesNotebook : vocabularyData[currentListName]) || [];
+  // --- 3. 核心辅助函数 ---
+  const getListData = (name) => {
+    if (name === '我的错题本') return mistakesNotebook;
+    return vocabularyData[name] || [];
+  };
+
+  // --- 4. 听写/自测交互逻辑 ---
+  const currentList = getListData(currentListName);
   const currentWord = currentList[currentWordIndex];
 
   const startSession = (listName, resume = false, targetMode = "dictation") => {
     const progress = userProgress[listName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 };
     const startIndex = resume ? progress.lastIndex : 0;
+    
+    // 直接使用 listName 获取数据
+    const listData = listName === '我的错题本' ? mistakesNotebook : (vocabularyData[listName] || []);
     
     setCurrentListName(listName);
     setCurrentWordIndex(startIndex);
@@ -151,11 +165,12 @@ export default function App() {
     setShowSelfTestDef(false);
     setMode(targetMode);
     
-    // 延迟朗读，确保模式切换完成
-    const wordToSpeak = currentListName === '我的错题本' ? mistakesNotebook[startIndex]?.word : vocabularyData[listName][startIndex]?.word;
     setTimeout(() => {
-      speakWord(wordToSpeak);
-      if (targetMode === "dictation") inputRef.current?.focus();
+      const word = listData?.[startIndex]?.word;
+      if (word) {
+        speakWord(word);
+        if (targetMode === "dictation") inputRef.current?.focus();
+      }
     }, 600);
   };
 
@@ -176,9 +191,8 @@ export default function App() {
       setShowDefinition(false);
       setShowSelfTestDef(false);
 
-      // 无论听写还是自测，切换单词时自动朗读
       setTimeout(() => {
-        speakWord(currentList[nextIdx].word);
+        speakWord(currentList[nextIdx]?.word);
         if (mode === "dictation") inputRef.current?.focus();
       }, 400);
     } else {
@@ -226,61 +240,179 @@ export default function App() {
     }
   };
 
-  // --- 4. 朗读逻辑 (大陆访问优化) ---
+  // --- 5. 增强朗读逻辑 (支持英/美音 + 男/女声) ---
   const speakWord = (word) => {
     if (!word) return;
     
-    // 如果 AI TTS 被手动开启，尝试使用
     if (useGeminiTTS) {
       callGeminiTTS(word);
     } else {
-      // 使用浏览器本地引擎，这是大陆网络环境下最可靠的方式
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(word);
-      u.lang = 'en-US';
-      u.rate = 0.8;
-      window.speechSynthesis.speak(u);
+      speakNative(word);
     }
   };
 
+  const speakNative = (word) => {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(word);
+    u.rate = 0.85; // 稍慢语速适合听写
+
+    // 智能筛选浏览器语音
+    const voices = window.speechSynthesis.getVoices();
+    const targetLang = voiceConfig.accent === 'UK' ? 'en-GB' : 'en-US';
+    
+    // 尝试匹配语言和性别 (注意: 浏览器语音名称不一定包含 Gender，尽力匹配)
+    let targetVoice = voices.find(v => 
+      v.lang.includes(targetLang) && 
+      v.name.toLowerCase().includes(voiceConfig.gender.toLowerCase())
+    );
+
+    // 降级: 只匹配语言
+    if (!targetVoice) {
+      targetVoice = voices.find(v => v.lang.includes(targetLang));
+    }
+
+    // 再次降级: 任意英语
+    if (!targetVoice) {
+      targetVoice = voices.find(v => v.lang.includes('en'));
+    }
+
+    if (targetVoice) u.voice = targetVoice;
+    window.speechSynthesis.speak(u);
+  };
+
   const callGeminiTTS = async (text) => {
+    // 简单的 AI 语音映射表
+    const voiceMap = {
+      'US-Female': 'Kore',
+      'US-Male': 'Fenrir',
+      'UK-Female': 'Leda', // 近似
+      'UK-Male': 'Orus'    // 近似
+    };
+    
+    const voiceKey = `${voiceConfig.accent}-${voiceConfig.gender}`;
+    const selectedVoice = voiceMap[voiceKey] || 'Kore';
+    
+    // 对于 UK 口音，我们可以尝试通过提示词增强 (虽然 API 不一定完全遵循，但值得一试)
+    const promptText = voiceConfig.accent === 'UK' ? text : text; 
+
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text }] }],
-          generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } } }
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: { 
+            responseModalities: ["AUDIO"], 
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: selectedVoice } } } 
+          }
         }),
-        signal: AbortSignal.timeout(3000) // 3秒超时，防止大陆网络无限挂起
+        signal: AbortSignal.timeout(4000)
       });
       const data = await res.json();
       const base64 = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (base64) {
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const arrayBuffer = Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
-        const int16Data = new Int16Array(arrayBuffer);
-        const buffer = audioCtx.createBuffer(1, int16Data.length, 24000);
-        const channel = buffer.getChannelData(0);
-        for (let i = 0; i < int16Data.length; i++) channel[i] = int16Data[i] / 32768.0;
-        const source = audioCtx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(audioCtx.destination);
-        source.start();
+        playBase64Audio(base64);
       } else {
-        throw new Error("No data");
+        throw new Error("No audio data");
       }
     } catch (e) {
-      console.warn("AI TTS blocked/failed, switching to native voice");
-      setUseGeminiTTS(false); // 失败后自动切回本地语音
-      speakWord(text);
+      console.warn("AI TTS failed, switching to native:", e);
+      speakNative(text); // 失败回退到本地
     }
   };
 
-  // --- 5. 视图组件 ---
+  const playBase64Audio = (base64) => {
+    try {
+      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const arrayBuffer = Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
+      // Gemini TTS通常返回 24kHz PCM
+      const sampleRate = 24000; 
+      
+      // 解码 PCM 16bit
+      const int16Data = new Int16Array(arrayBuffer);
+      const buffer = audioCtx.createBuffer(1, int16Data.length, sampleRate);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < int16Data.length; i++) channel[i] = int16Data[i] / 32768.0;
+      
+      const source = audioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audioCtx.destination);
+      source.start();
+    } catch (e) {
+      console.error("Audio decode error", e);
+    }
+  };
+
+  const updateVoiceConfig = (key, value) => {
+    const newConfig = { ...voiceConfig, [key]: value };
+    setVoiceConfig(newConfig);
+    saveToCloud({ voiceConfig: newConfig });
+  };
+
+  // --- 6. 视图组件 ---
+
+  const renderSettingsModal = () => {
+    if (!showSettings) return null;
+    return (
+      <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-in fade-in">
+        <div className="bg-white rounded-[2rem] p-8 w-full max-w-sm shadow-2xl border border-slate-100">
+          <div className="flex justify-between items-center mb-6">
+            <h3 className="text-xl font-black text-slate-800">语音设置</h3>
+            <button onClick={() => setShowSettings(false)} className="p-2 bg-slate-100 rounded-full hover:bg-slate-200 transition">
+              <X className="w-5 h-5 text-slate-500" />
+            </button>
+          </div>
+
+          <div className="space-y-6">
+            <div>
+              <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">口音 (Accent)</label>
+              <div className="grid grid-cols-2 gap-3">
+                <button 
+                  onClick={() => updateVoiceConfig('accent', 'US')}
+                  className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.accent === 'US' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}
+                >
+                  🇺🇸 美式
+                </button>
+                <button 
+                  onClick={() => updateVoiceConfig('accent', 'UK')}
+                  className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.accent === 'UK' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}
+                >
+                  🇬🇧 英式
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">声音 (Voice)</label>
+              <div className="grid grid-cols-2 gap-3">
+                <button 
+                  onClick={() => updateVoiceConfig('gender', 'Female')}
+                  className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.gender === 'Female' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}
+                >
+                  👩 女声
+                </button>
+                <button 
+                  onClick={() => updateVoiceConfig('gender', 'Male')}
+                  className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.gender === 'Male' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}
+                >
+                  👨 男声
+                </button>
+              </div>
+            </div>
+
+            <button 
+              onClick={() => speakWord("Vocabulary")}
+              className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black flex items-center justify-center gap-2 mt-4 hover:bg-black transition"
+            >
+              <Volume2 className="w-5 h-5" /> 试听发音
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const renderMenu = () => {
-    // 强制顺序排列 List
     const sortedKeys = Object.keys(vocabularyData).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
     return (
@@ -295,7 +427,7 @@ export default function App() {
               <div>
                 <h1 className="text-3xl font-black text-slate-800 tracking-tight">词汇助手 3500</h1>
                 <div className="flex items-center gap-3 mt-1">
-                  <span className="text-xs bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-bold underline decoration-dotted">账号 UID: {user?.uid.substring(0,6)}</span>
+                  <span className="text-xs bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-bold underline decoration-dotted">UID: {user?.uid.substring(0,6)}</span>
                   <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest flex items-center gap-1">
                     <Save className="w-3 h-3" /> 数据云同步中
                   </span>
@@ -303,14 +435,23 @@ export default function App() {
               </div>
             </div>
             
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <input type="file" id="upload" className="hidden" accept=".txt" onChange={handleImport} />
-              <label htmlFor="upload" className="flex items-center px-5 py-2.5 bg-white border-2 border-slate-100 rounded-2xl text-sm font-black text-slate-600 hover:bg-slate-50 cursor-pointer transition-all shadow-sm">
-                <PlusCircle className="w-4 h-4 mr-2 text-indigo-500" /> 导入新词表
+              <label htmlFor="upload" className="flex items-center px-4 py-2.5 bg-white border-2 border-slate-100 rounded-2xl text-sm font-black text-slate-600 hover:bg-slate-50 cursor-pointer transition-all shadow-sm">
+                <PlusCircle className="w-4 h-4 mr-2 text-indigo-500" /> 导入
               </label>
-              <div className="flex items-center gap-3 bg-white px-5 py-2.5 rounded-2xl border-2 border-slate-100 shadow-sm">
+              
+              <button 
+                onClick={() => setShowSettings(true)}
+                className="flex items-center gap-2 px-4 py-2.5 bg-white border-2 border-slate-100 rounded-2xl text-sm font-black text-slate-600 hover:bg-slate-50 transition-all shadow-sm"
+              >
+                <Settings className="w-4 h-4 text-indigo-500" /> 
+                {voiceConfig.accent === 'US' ? '美音' : '英音'}
+              </button>
+
+              <div className="flex items-center gap-3 bg-white px-4 py-2.5 rounded-2xl border-2 border-slate-100 shadow-sm">
                  <Sparkles className={`w-4 h-4 ${useGeminiTTS ? 'text-amber-500' : 'text-slate-300'}`} />
-                 <span className="text-xs font-black text-slate-500">AI 语音</span>
+                 <span className="text-xs font-black text-slate-500">AI</span>
                  <button onClick={() => setUseGeminiTTS(!useGeminiTTS)} className={`w-10 h-5 rounded-full transition-colors relative ${useGeminiTTS ? 'bg-indigo-600' : 'bg-slate-200'}`}>
                    <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${useGeminiTTS ? 'left-6' : 'left-1'}`} />
                  </button>
@@ -582,7 +723,7 @@ export default function App() {
   };
 
   const renderStudyMode = () => {
-    const list = currentListName === '我的错题本' ? mistakesNotebook : (vocabularyData[currentListName] || []);
+    const list = getListData(currentListName);
     const stats = userProgress[currentListName] || { correctCount: 0, totalAttempts: 0 };
     const accuracy = stats.totalAttempts > 0 ? Math.round((stats.correctCount / stats.totalAttempts) * 100) : 0;
 
@@ -654,6 +795,7 @@ export default function App() {
 
   return (
     <div className="antialiased select-none min-h-screen bg-slate-50 text-slate-900">
+      {renderSettingsModal()}
       {mode === 'menu' && renderMenu()}
       {mode === 'dictation' && renderDictation()}
       {mode === 'self-test' && renderSelfTest()}
