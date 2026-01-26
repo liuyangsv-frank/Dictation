@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>单词听写助手 3500 - Web Version</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Import Map for React & Libraries -->
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+            "lucide-react": "https://esm.sh/lucide-react@0.344.0",
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js",
+            "firebase/firestore": "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js",
+            "firebase/auth": "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js"
+        }
+    }
+    </script>
+
+    <!-- Babel for in-browser JSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* Custom scrollbar for better aesthetics */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        .select-none { user-select: none; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { 
+            Volume2, Check, X, RotateCcw, BookOpen, List as ListIcon, 
+            PlusCircle, Trophy, ArrowRight, Home, Sparkles, Lightbulb, 
+            GraduationCap, Star, Trash2, NotebookPen, Eye, Play, 
+            Settings, WifiOff, Save, History, Timer, User, LogOut, ChevronRight, BarChart3, HelpCircle,
+            Mic
+        } from 'lucide-react';
+        import { initializeApp } from 'firebase/app';
+        import { 
+            getFirestore, doc, setDoc, getDoc, collection, 
+            onSnapshot, query, updateDoc
+        } from 'firebase/firestore';
+        import { 
+            getAuth, onAuthStateChanged, signInAnonymously, signInWithCustomToken 
+        } from 'firebase/auth';
+
+        const apiKey = ""; // API Key injected
+
+        // --- Firebase Config ---
+        // Note: For a public Netlify deploy, these keys are visible. 
+        // Ensure your Firebase security rules (Firestore Rules) are set correctly.
+        // If __firebase_config is not available (Netlify), we use a placeholder or you can hardcode your config here.
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+            // Placeholder: Users should ideally replace this with their own config for persistent storage outside the Canvas environment
+            // or rely on the demo/anonymous setup if provided.
+            apiKey: "YOUR_FIREBASE_API_KEY",
+            authDomain: "vocab-app.firebaseapp.com",
+            projectId: "vocab-app",
+            storageBucket: "vocab-app.appspot.com",
+            messagingSenderId: "00000000000",
+            appId: "1:00000000000:web:00000000000000"
+        };
+
+        // Initialize Firebase safely
+        let app, db, auth;
+        try {
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+        } catch (e) {
+            console.warn("Firebase Init Warning (Ignore if offline):", e);
+        }
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'vocab-master-3500';
+
+        function App() {
+            // Data State
+            const [vocabularyData, setVocabularyData] = useState({}); 
+            const [userProgress, setUserProgress] = useState({}); 
+            const [mistakesNotebook, setMistakesNotebook] = useState([]);
+            
+            // Voice Config
+            const [voiceConfig, setVoiceConfig] = useState({ accent: 'US', gender: 'Female' });
+            const [showSettings, setShowSettings] = useState(false);
+
+            // Runtime State
+            const [user, setUser] = useState(null);
+            const [mode, setMode] = useState("menu");
+            const [currentListName, setCurrentListName] = useState("");
+            const [currentWordIndex, setCurrentWordIndex] = useState(0);
+            const [userInput, setUserInput] = useState("");
+            const [feedback, setFeedback] = useState(null);
+            const [mistakeCount, setMistakeCount] = useState(0);
+            const [showDefinition, setShowDefinition] = useState(false);
+            const [showSelfTestDef, setShowSelfTestDef] = useState(false); 
+            const [useGeminiTTS, setUseGeminiTTS] = useState(false); 
+            
+            const inputRef = useRef(null);
+
+            // --- 1. Auth & Sync ---
+            useEffect(() => {
+                if (!auth) return;
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (err) {
+                        console.warn("Auth initial error (Offline mode active):", err);
+                    }
+                };
+                initAuth();
+                const unsubscribe = onAuthStateChanged(auth, setUser);
+                return () => unsubscribe();
+            }, []);
+
+            useEffect(() => {
+                if (!user || !db) return;
+                const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'profile');
+                const unsubscribe = onSnapshot(userDocRef, (snap) => {
+                    if (snap.exists()) {
+                        const data = snap.data();
+                        if (data.vocabularyData) setVocabularyData(data.vocabularyData);
+                        if (data.userProgress) setUserProgress(data.userProgress);
+                        if (data.mistakesNotebook) setMistakesNotebook(data.mistakesNotebook);
+                        if (data.voiceConfig) setVoiceConfig(data.voiceConfig);
+                    }
+                }, (err) => console.error("Firestore error:", err));
+                return () => unsubscribe();
+            }, [user]);
+
+            const saveToCloud = async (updates) => {
+                if (!user || !db) return;
+                const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'profile');
+                try {
+                    const snap = await getDoc(userDocRef);
+                    if (!snap.exists()) await setDoc(userDocRef, updates);
+                    else await updateDoc(userDocRef, updates);
+                } catch (e) {
+                    console.warn("Cloud save issue:", e);
+                }
+            };
+
+            // --- 2. Text Parsing ---
+            const parseAndChunkText = (text) => {
+                const lines = text.split('\n');
+                const words = [];
+                const regex = /^([a-zA-Z\-\s\(\)']+)\s*(\[.*?\])?\s*(.*)$/;
+
+                lines.forEach(line => {
+                    const clean = line.trim();
+                    if (!clean) return;
+                    const match = clean.match(regex);
+                    if (match) {
+                        words.push({
+                            word: match[1].trim(),
+                            phonetic: match[2] ? match[2].trim() : "",
+                            definition: match[3] ? match[3].trim() : ""
+                        });
+                    }
+                });
+
+                if (words.length === 0) return null;
+
+                const result = {};
+                const chunkSize = 70;
+                for (let i = 0; i < words.length; i += chunkSize) {
+                    const listId = Math.floor(i / chunkSize) + 1;
+                    result[`List ${String(listId).padStart(2, '0')}`] = words.slice(i, i + chunkSize);
+                }
+                return result;
+            };
+
+            const handleImport = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const chunked = parseAndChunkText(event.target.result);
+                    if (chunked) {
+                        setVocabularyData(chunked);
+                        saveToCloud({ vocabularyData: chunked });
+                        alert(`导入成功！共划分为 ${Object.keys(chunked).length} 个练习单元。`);
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            // --- 3. Helpers ---
+            const getListData = (name) => {
+                if (name === '我的错题本') return mistakesNotebook;
+                return vocabularyData[name] || [];
+            };
+
+            // --- 4. Logic ---
+            const currentList = getListData(currentListName);
+            const currentWord = currentList[currentWordIndex];
+
+            const startSession = (listName, resume = false, targetMode = "dictation") => {
+                const progress = userProgress[listName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 };
+                const startIndex = resume ? progress.lastIndex : 0;
+                
+                const listData = listName === '我的错题本' ? mistakesNotebook : (vocabularyData[listName] || []);
+                
+                setCurrentListName(listName);
+                setCurrentWordIndex(startIndex);
+                setFeedback(null);
+                setMistakeCount(0);
+                setUserInput("");
+                setShowDefinition(false);
+                setShowSelfTestDef(false);
+                setMode(targetMode);
+                
+                setTimeout(() => {
+                    const word = listData?.[startIndex]?.word;
+                    if (word) {
+                        speakWord(word);
+                        if (targetMode === "dictation") inputRef.current?.focus();
+                    }
+                }, 600);
+            };
+
+            const nextWord = () => {
+                if (currentWordIndex < currentList.length - 1) {
+                    const nextIdx = currentWordIndex + 1;
+                    const updatedProgress = { 
+                        ...userProgress, 
+                        [currentListName]: { ...userProgress[currentListName], lastIndex: nextIdx } 
+                    };
+                    setUserProgress(updatedProgress);
+                    saveToCloud({ userProgress: updatedProgress });
+
+                    setCurrentWordIndex(nextIdx);
+                    setUserInput("");
+                    setFeedback(null);
+                    setMistakeCount(0);
+                    setShowDefinition(false);
+                    setShowSelfTestDef(false);
+
+                    setTimeout(() => {
+                        speakWord(currentList[nextIdx]?.word);
+                        if (mode === "dictation") inputRef.current?.focus();
+                    }, 400);
+                } else {
+                    setMode('results');
+                }
+            };
+
+            const checkAnswer = () => {
+                if (!currentWord || !userInput.trim() || feedback) return;
+                const isCorrect = userInput.trim().toLowerCase() === currentWord.word.toLowerCase();
+                
+                const oldP = userProgress[currentListName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 };
+                const newStats = {
+                    ...oldP,
+                    totalAttempts: oldP.totalAttempts + 1,
+                    correctCount: oldP.correctCount + (isCorrect ? 1 : 0),
+                    lastIndex: currentWordIndex
+                };
+
+                if (isCorrect) {
+                    setFeedback('correct');
+                } else {
+                    const nextMistake = mistakeCount + 1;
+                    setMistakeCount(nextMistake);
+                    if (nextMistake >= 3) {
+                        setFeedback('incorrect');
+                        addToNotebook(currentWord);
+                    } else {
+                        setUserInput("");
+                        inputRef.current?.focus();
+                        return;
+                    }
+                }
+
+                const updatedProgress = { ...userProgress, [currentListName]: newStats };
+                setUserProgress(updatedProgress);
+                saveToCloud({ userProgress: updatedProgress });
+            };
+
+            const addToNotebook = (wordObj) => {
+                if (!mistakesNotebook.some(m => m.word === wordObj.word)) {
+                    const newList = [...mistakesNotebook, wordObj];
+                    setMistakesNotebook(newList);
+                    saveToCloud({ mistakesNotebook: newList });
+                }
+            };
+
+            // --- 5. Audio ---
+            const speakWord = (word) => {
+                if (!word) return;
+                if (useGeminiTTS) {
+                    callGeminiTTS(word);
+                } else {
+                    speakNative(word);
+                }
+            };
+
+            const speakNative = (word) => {
+                window.speechSynthesis.cancel();
+                const u = new SpeechSynthesisUtterance(word);
+                u.rate = 0.85;
+
+                const voices = window.speechSynthesis.getVoices();
+                const targetLang = voiceConfig.accent === 'UK' ? 'en-GB' : 'en-US';
+                
+                let targetVoice = voices.find(v => 
+                    v.lang.includes(targetLang) && 
+                    v.name.toLowerCase().includes(voiceConfig.gender.toLowerCase())
+                );
+                if (!targetVoice) targetVoice = voices.find(v => v.lang.includes(targetLang));
+                if (!targetVoice) targetVoice = voices.find(v => v.lang.includes('en'));
+
+                if (targetVoice) u.voice = targetVoice;
+                window.speechSynthesis.speak(u);
+            };
+
+            const callGeminiTTS = async (text) => {
+                const voiceMap = { 'US-Female': 'Kore', 'US-Male': 'Fenrir', 'UK-Female': 'Leda', 'UK-Male': 'Orus' };
+                const selectedVoice = voiceMap[`${voiceConfig.accent}-${voiceConfig.gender}`] || 'Kore';
+                
+                try {
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text }] }],
+                            generationConfig: { 
+                                responseModalities: ["AUDIO"], 
+                                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: selectedVoice } } } 
+                            }
+                        }),
+                        signal: AbortSignal.timeout(4000)
+                    });
+                    const data = await res.json();
+                    const base64 = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+                    if (base64) {
+                        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                        const arrayBuffer = Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer;
+                        const buffer = await audioCtx.decodeAudioData(arrayBuffer); // More robust decoding
+                        const source = audioCtx.createBufferSource();
+                        source.buffer = buffer;
+                        source.connect(audioCtx.destination);
+                        source.start();
+                    } else {
+                        throw new Error("No audio data");
+                    }
+                } catch (e) {
+                    console.warn("AI TTS failed, switching to native:", e);
+                    speakNative(text);
+                }
+            };
+
+            const updateVoiceConfig = (key, value) => {
+                const newConfig = { ...voiceConfig, [key]: value };
+                setVoiceConfig(newConfig);
+                saveToCloud({ voiceConfig: newConfig });
+            };
+
+            // --- 6. Render ---
+            const renderSettingsModal = () => {
+                if (!showSettings) return null;
+                return (
+                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-in fade-in">
+                        <div className="bg-white rounded-[2rem] p-8 w-full max-w-sm shadow-2xl border border-slate-100">
+                            <div className="flex justify-between items-center mb-6">
+                                <h3 className="text-xl font-black text-slate-800">语音设置</h3>
+                                <button onClick={() => setShowSettings(false)} className="p-2 bg-slate-100 rounded-full hover:bg-slate-200 transition">
+                                    <X className="w-5 h-5 text-slate-500" />
+                                </button>
+                            </div>
+                            <div className="space-y-6">
+                                <div>
+                                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">口音</label>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <button onClick={() => updateVoiceConfig('accent', 'US')} className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.accent === 'US' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}>🇺🇸 美式</button>
+                                        <button onClick={() => updateVoiceConfig('accent', 'UK')} className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.accent === 'UK' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}>🇬🇧 英式</button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-3">声音</label>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <button onClick={() => updateVoiceConfig('gender', 'Female')} className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.gender === 'Female' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}>👩 女声</button>
+                                        <button onClick={() => updateVoiceConfig('gender', 'Male')} className={`py-3 rounded-xl font-bold border-2 transition-all ${voiceConfig.gender === 'Male' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-100 text-slate-500 hover:border-slate-200'}`}>👨 男声</button>
+                                    </div>
+                                </div>
+                                <button onClick={() => speakWord("Vocabulary")} className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black flex items-center justify-center gap-2 mt-4 hover:bg-black transition"><Volume2 className="w-5 h-5" /> 试听</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderMenu = () => {
+                const sortedKeys = Object.keys(vocabularyData).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+                return (
+                    <div className="min-h-screen bg-slate-50 p-6 font-sans">
+                        <div className="max-w-6xl mx-auto">
+                            <div className="flex flex-col md:flex-row md:items-center justify-between mb-10 gap-6">
+                                <div className="flex items-center gap-5">
+                                    <div className="bg-indigo-600 p-4 rounded-[1.5rem] shadow-2xl shadow-indigo-200 text-white"><BookOpen className="w-8 h-8" /></div>
+                                    <div>
+                                        <h1 className="text-3xl font-black text-slate-800 tracking-tight">词汇助手 3500</h1>
+                                        <div className="flex items-center gap-3 mt-1">
+                                            <span className="text-xs bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-bold underline decoration-dotted">UID: {user?.uid.substring(0,6)}</span>
+                                            <span className="text-[10px] text-slate-400 font-black uppercase tracking-widest flex items-center gap-1"><Save className="w-3 h-3" /> 数据云同步中</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-3 flex-wrap">
+                                    <input type="file" id="upload" className="hidden" accept=".txt" onChange={handleImport} />
+                                    <label htmlFor="upload" className="flex items-center px-4 py-2.5 bg-white border-2 border-slate-100 rounded-2xl text-sm font-black text-slate-600 hover:bg-slate-50 cursor-pointer transition-all shadow-sm"><PlusCircle className="w-4 h-4 mr-2 text-indigo-500" /> 导入</label>
+                                    <button onClick={() => setShowSettings(true)} className="flex items-center gap-2 px-4 py-2.5 bg-white border-2 border-slate-100 rounded-2xl text-sm font-black text-slate-600 hover:bg-slate-50 transition-all shadow-sm"><Settings className="w-4 h-4 text-indigo-500" /> {voiceConfig.accent === 'US' ? '美音' : '英音'}</button>
+                                    <div className="flex items-center gap-3 bg-white px-4 py-2.5 rounded-2xl border-2 border-slate-100 shadow-sm">
+                                        <Sparkles className={`w-4 h-4 ${useGeminiTTS ? 'text-amber-500' : 'text-slate-300'}`} />
+                                        <span className="text-xs font-black text-slate-500">AI</span>
+                                        <button onClick={() => setUseGeminiTTS(!useGeminiTTS)} className={`w-10 h-5 rounded-full transition-colors relative ${useGeminiTTS ? 'bg-indigo-600' : 'bg-slate-200'}`}><div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${useGeminiTTS ? 'left-6' : 'left-1'}`} /></button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {sortedKeys.length === 0 ? (
+                                <div className="bg-white rounded-[3rem] p-20 text-center border-4 border-dashed border-slate-100">
+                                    <div className="bg-slate-50 w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-8"><WifiOff className="w-12 h-12 text-slate-200" /></div>
+                                    <h2 className="text-2xl font-black text-slate-700">请导入词库</h2>
+                                    <p className="text-slate-400 font-medium mt-3 max-w-md mx-auto">导入您的 3500 词文件，应用将自动按顺序为您分页（70词/页）。</p>
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                                    <div className="bg-amber-50 rounded-[2.5rem] p-7 border-2 border-amber-100 shadow-sm hover:shadow-xl transition-all h-64 flex flex-col justify-between border-l-[10px] border-l-amber-400 group">
+                                        <div>
+                                            <div className="flex justify-between items-start">
+                                                <h3 className="text-2xl font-black text-amber-900">我的错题本</h3>
+                                                <div className="bg-amber-200 text-amber-800 p-2 rounded-xl group-hover:rotate-12 transition-transform"><NotebookPen className="w-5 h-5"/></div>
+                                            </div>
+                                            <p className="text-xs text-amber-600 font-bold mt-1 uppercase tracking-tighter">{mistakesNotebook.length} 需强化单词</p>
+                                        </div>
+                                        <div className="flex flex-col gap-2">
+                                            <div className="flex gap-2">
+                                                <button onClick={() => mistakesNotebook.length && startSession('我的错题本', false, "dictation")} className="flex-[2] py-3 bg-amber-600 text-white rounded-2xl text-xs font-black hover:bg-amber-700 shadow-lg shadow-amber-200">听写</button>
+                                                <button onClick={() => mistakesNotebook.length && startSession('我的错题本', false, "self-test")} className="flex-1 py-3 bg-amber-500 text-white rounded-2xl text-xs font-black hover:bg-amber-600 shadow-lg shadow-amber-200">自测</button>
+                                            </div>
+                                            <button onClick={() => { setCurrentListName('我的错题本'); setMode('study'); }} className="w-full py-2 bg-white border-2 border-amber-200 text-amber-700 rounded-2xl text-xs font-black flex items-center justify-center gap-2 tracking-tight"><Eye className="w-4 h-4"/> 进入预览</button>
+                                        </div>
+                                    </div>
+                                    {sortedKeys.map(listName => {
+                                        const stats = userProgress[listName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 };
+                                        const listArr = vocabularyData[listName];
+                                        const accuracy = stats.totalAttempts > 0 ? Math.round((stats.correctCount / stats.totalAttempts) * 100) : 0;
+                                        const completion = Math.round(((stats.lastIndex) / (listArr.length - 1)) * 100) || 0;
+                                        return (
+                                            <div key={listName} className="bg-white rounded-[2.5rem] p-7 border border-slate-100 shadow-sm hover:shadow-2xl transition-all h-64 flex flex-col justify-between relative group">
+                                                {completion === 100 && <div className="absolute top-4 right-4 bg-green-500 text-white p-1 rounded-full"><Check className="w-3 h-3" /></div>}
+                                                <div>
+                                                    <h3 className="text-xl font-black text-slate-800 tracking-tight">{listName}</h3>
+                                                    <div className="flex items-center gap-3 mt-2">
+                                                        <div className="flex items-center gap-1 text-[10px] font-black text-indigo-500 bg-indigo-50 px-2.5 py-1 rounded-lg">准确率 {accuracy}%</div>
+                                                        <div className="flex items-center gap-1 text-[10px] font-black text-slate-400 bg-slate-50 px-2.5 py-1 rounded-lg">进度 {completion}%</div>
+                                                    </div>
+                                                </div>
+                                                <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden"><div className="bg-indigo-500 h-full transition-all duration-700 ease-out" style={{ width: `${completion}%` }} /></div>
+                                                <div className="flex flex-col gap-2">
+                                                    <div className="flex gap-2">
+                                                        {stats.lastIndex > 0 && stats.lastIndex < listArr.length - 1 ? (
+                                                            <button onClick={() => startSession(listName, true, "dictation")} className="flex-[3] py-3 bg-indigo-600 text-white rounded-2xl text-xs font-black flex items-center justify-center gap-2 hover:bg-indigo-700 shadow-lg shadow-indigo-100 active:scale-95 transition-all">继续听写 <ChevronRight className="w-4 h-4" /></button>
+                                                        ) : (
+                                                            <button onClick={() => startSession(listName, false, "dictation")} className="flex-[3] py-3 bg-slate-900 text-white rounded-2xl text-xs font-black hover:bg-black transition-all flex items-center justify-center gap-2">听写模式 <Play className="w-4 h-4 fill-current" /></button>
+                                                        )}
+                                                        <button onClick={() => startSession(listName, stats.lastIndex < listArr.length - 1, "self-test")} className="flex-[2] py-3 bg-indigo-500 text-white rounded-2xl text-xs font-black hover:bg-indigo-600 transition-all shadow-lg shadow-indigo-100">自测</button>
+                                                    </div>
+                                                    <div className="flex gap-2">
+                                                        <button onClick={() => { setCurrentListName(listName); setMode('study'); }} className="flex-1 py-2 bg-white border-2 border-slate-100 text-slate-400 rounded-2xl hover:border-indigo-200 hover:text-indigo-600 transition flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-tighter"><Eye className="w-4 h-4" /> 预览单元</button>
+                                                        {stats.lastIndex > 0 && <button onClick={() => startSession(listName, false, "dictation")} className="px-4 py-2 bg-slate-50 text-slate-400 rounded-2xl hover:bg-slate-100" title="重头开始"><RotateCcw className="w-4 h-4" /></button>}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderDictation = () => {
+                if (!currentWord) return null;
+                const stats = userProgress[currentListName] || { correctCount: 0, totalAttempts: 0 };
+                const accuracy = stats.totalAttempts > 0 ? Math.round((stats.correctCount / stats.totalAttempts) * 100) : 0;
+                
+                return (
+                    <div className="min-h-screen bg-slate-50 p-6 flex flex-col items-center">
+                        <div className="w-full max-w-2xl flex justify-between items-center mb-10">
+                            <button onClick={() => setMode('menu')} className="p-4 bg-white rounded-2xl shadow-sm border border-slate-100 text-slate-400 hover:text-indigo-600 transition active:scale-95"><Home className="w-6 h-6" /></button>
+                            <div className="bg-white px-8 py-3 rounded-[1.5rem] shadow-sm border border-slate-100 flex items-center gap-8">
+                                <div className="text-center"><p className="text-[10px] font-black text-slate-300 uppercase tracking-widest">准确率</p><p className="text-xl font-black text-indigo-600 tabular-nums">{accuracy}%</p></div>
+                                <div className="w-px h-10 bg-slate-100" />
+                                <div className="text-center"><p className="text-[10px] font-black text-slate-300 uppercase tracking-widest">单元进度</p><p className="text-xl font-black text-slate-800 tabular-nums">{currentWordIndex + 1} <span className="text-slate-300 text-sm">/ {currentList.length}</span></p></div>
+                            </div>
+                            <div className="hidden sm:block px-5 py-3 bg-indigo-600 text-white rounded-2xl font-black text-xs shadow-xl shadow-indigo-100 uppercase tracking-tighter">听写: {currentListName}</div>
+                        </div>
+                        <div className="bg-white w-full max-w-xl rounded-[4rem] p-12 shadow-2xl shadow-slate-200 border border-slate-50 flex flex-col items-center">
+                            <button onClick={() => speakWord(currentWord.word)} className={`w-40 h-40 rounded-full mb-12 shadow-2xl flex items-center justify-center transition-all transform hover:scale-110 active:scale-90 ${useGeminiTTS ? 'bg-amber-500' : 'bg-indigo-600'} text-white relative group`}><Volume2 className="w-24 h-24" /></button>
+                            {(feedback === 'correct' || feedback === 'incorrect') && (
+                                <div className="w-full mb-10 text-center animate-in zoom-in-95 duration-500">
+                                    <div className="relative inline-block mb-3">
+                                        <p className={`text-6xl font-black tracking-tighter ${feedback === 'correct' ? 'text-green-600' : 'text-red-600'}`}>{currentWord.word}</p>
+                                        <button onClick={() => addToNotebook(currentWord)} className="absolute -right-16 top-1/2 -translate-y-1/2 p-3 text-slate-200 hover:text-amber-500 transition-all hover:scale-125"><Star className="w-12 h-12" /></button>
+                                    </div>
+                                    <p className="text-2xl font-mono text-slate-300 mb-8">{currentWord.phonetic}</p>
+                                    <div className="bg-slate-50 p-8 rounded-[2.5rem] text-slate-700 font-bold text-xl leading-relaxed shadow-inner">{currentWord.definition}</div>
+                                </div>
+                            )}
+                            {!feedback && showDefinition && <div className="mb-10 p-8 bg-indigo-50 text-indigo-700 rounded-[2.5rem] text-center font-bold text-lg animate-in fade-in">{currentWord.definition}</div>}
+                            {!feedback && !showDefinition && <button onClick={() => setShowDefinition(true)} className="mb-10 text-xs text-slate-300 font-black underline decoration-dotted tracking-[0.2em] uppercase hover:text-indigo-400 transition-colors">显示中文提示</button>}
+                            <form onSubmit={(e) => { e.preventDefault(); if(feedback) nextWord(); else checkAnswer(); }} className="w-full">
+                                <input ref={inputRef} type="text" value={userInput} onChange={(e) => setUserInput(e.target.value)} readOnly={!!feedback} className={`w-full text-center text-4xl py-8 rounded-[3rem] outline-none transition-all font-black tracking-tighter border-4 shadow-sm ${feedback === 'correct' ? 'bg-green-50 border-green-400 text-green-700' : feedback === 'incorrect' ? 'bg-red-50 border-red-400 text-red-700' : 'bg-slate-50 border-slate-100 focus:border-indigo-500 focus:bg-white text-slate-800'}`} placeholder={feedback ? "按 Enter 进入下一个" : `请输入拼写 (${mistakeCount}/3)...`} autoFocus />
+                                <button type="submit" className={`w-full mt-10 py-7 rounded-[3rem] text-2xl font-black transition-all shadow-2xl transform active:scale-95 ${feedback ? 'bg-slate-900 text-white shadow-slate-300' : 'bg-indigo-600 text-white shadow-indigo-100'}`}>{feedback ? '下一个 (Enter)' : '核对拼写'}</button>
+                            </form>
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderSelfTest = () => {
+                if (!currentWord) return null;
+                return (
+                    <div className="min-h-screen bg-slate-900 p-6 flex flex-col items-center justify-between text-white">
+                        <div className="w-full max-w-2xl flex justify-between items-center py-4">
+                            <button onClick={() => setMode('menu')} className="p-4 bg-slate-800 rounded-2xl text-slate-400 hover:text-white transition"><Home className="w-6 h-6" /></button>
+                            <div className="text-center"><p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">自测模式</p><p className="text-sm font-black text-slate-300">{currentListName} • {currentWordIndex + 1}/{currentList.length}</p></div>
+                            <button onClick={() => speakWord(currentWord.word)} className="p-4 bg-indigo-600 rounded-2xl text-white active:scale-90 transition-transform"><Volume2 className="w-6 h-6" /></button>
+                        </div>
+                        <div className="flex-1 flex flex-col items-center justify-center w-full max-w-3xl text-center px-6">
+                            <h2 className="text-7xl sm:text-8xl font-black tracking-tighter mb-12 animate-in zoom-in-95 duration-300 select-all">{currentWord.word}</h2>
+                            {showSelfTestDef && (
+                                <div className="animate-in fade-in slide-in-from-top-4 duration-500 w-full">
+                                    <p className="text-2xl font-mono text-indigo-400 mb-4">{currentWord.phonetic}</p>
+                                    <div className="bg-slate-800 p-10 rounded-[3rem] text-2xl font-bold text-slate-200 shadow-2xl border border-slate-700">{currentWord.definition}</div>
+                                </div>
+                            )}
+                        </div>
+                        <div className="w-full max-w-xl flex gap-6 py-12">
+                            {showSelfTestDef ? (
+                                <button onClick={nextWord} className="w-full py-8 bg-white text-slate-900 rounded-[3rem] text-3xl font-black shadow-2xl transform active:scale-95 transition-all flex items-center justify-center gap-4">下一个 (Next) <ArrowRight className="w-8 h-8"/></button>
+                            ) : (
+                                <>
+                                    <button onClick={() => { setShowSelfTestDef(true); const oldP = userProgress[currentListName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 }; const newStats = { ...oldP, totalAttempts: oldP.totalAttempts + 1, lastIndex: currentWordIndex }; const updatedProgress = { ...userProgress, [currentListName]: newStats }; setUserProgress(updatedProgress); saveToCloud({ userProgress: updatedProgress }); }} className="flex-1 py-8 bg-red-500/10 border-4 border-red-500 text-red-500 rounded-[3rem] text-2xl font-black hover:bg-red-500 hover:text-white transition-all transform active:scale-95">不记得 (Don't)</button>
+                                    <button onClick={() => { const oldP = userProgress[currentListName] || { lastIndex: 0, correctCount: 0, totalAttempts: 0 }; const newStats = { ...oldP, totalAttempts: oldP.totalAttempts + 1, correctCount: oldP.correctCount + 1, lastIndex: currentWordIndex }; const updatedProgress = { ...userProgress, [currentListName]: newStats }; setUserProgress(updatedProgress); saveToCloud({ userProgress: updatedProgress }); nextWord(); }} className="flex-1 py-8 bg-green-500 text-white rounded-[3rem] text-2xl font-black shadow-2xl shadow-green-900/20 hover:bg-green-600 transition-all transform active:scale-95">记得 (Remember)</button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderStudyMode = () => {
+                const list = getListData(currentListName);
+                const stats = userProgress[currentListName] || { correctCount: 0, totalAttempts: 0 };
+                const accuracy = stats.totalAttempts > 0 ? Math.round((stats.correctCount / stats.totalAttempts) * 100) : 0;
+                return (
+                    <div className="min-h-screen bg-slate-50 p-6 sm:p-12 font-sans">
+                        <div className="max-w-4xl mx-auto">
+                            <button onClick={() => setMode('menu')} className="mb-10 p-3 bg-white rounded-2xl shadow-sm text-slate-400 hover:text-indigo-600 transition flex items-center gap-2 font-black text-sm"><Home className="w-5 h-5"/> 返回主页</button>
+                            <div className="bg-gradient-to-br from-indigo-600 to-blue-700 rounded-[3rem] p-10 mb-12 text-white shadow-2xl flex flex-col md:flex-row items-center justify-between gap-8 relative overflow-hidden">
+                                <div className="relative z-10 text-center md:text-left"><h2 className="text-4xl font-black tracking-tight mb-2">{currentListName} 预览</h2><p className="text-indigo-100 font-bold">浏览单元内容，熟悉后再开始测试。</p></div>
+                                <div className="flex gap-10 relative z-10"><div className="text-center"><p className="text-[10px] font-black text-indigo-200 uppercase tracking-widest mb-1">单词总量</p><p className="text-4xl font-black tabular-nums">{list.length}</p></div><div className="text-center"><p className="text-[10px] font-black text-indigo-200 uppercase tracking-widest mb-1">掌握程度</p><p className="text-4xl font-black tabular-nums">{accuracy}%</p></div></div>
+                                <BarChart3 className="absolute -bottom-4 -right-4 w-48 h-48 text-white/10 rotate-12" />
+                            </div>
+                            <div className="grid grid-cols-1 gap-5">
+                                {list.map((w, i) => (
+                                    <div key={i} className="bg-white p-8 rounded-[2.5rem] border border-slate-100 flex justify-between items-center hover:shadow-xl transition-all group">
+                                        <div className="flex-1">
+                                            <div className="flex items-baseline gap-4 mb-2"><span className="text-3xl font-black text-slate-800 tracking-tighter">{w.word}</span><span className="text-sm font-mono text-slate-300 font-bold">{w.phonetic}</span></div>
+                                            <p className="text-slate-500 font-bold leading-relaxed">{w.definition}</p>
+                                        </div>
+                                        <div className="flex gap-3">
+                                            <button onClick={() => speakWord(w.word)} className="p-5 bg-indigo-50 text-indigo-600 rounded-3xl hover:bg-indigo-600 hover:text-white transition-all transform group-hover:scale-110"><Volume2 className="w-7 h-7"/></button>
+                                            {currentListName === '我的错题本' && (
+                                                <button onClick={() => { const newList = mistakesNotebook.filter(m => m.word !== w.word); setMistakesNotebook(newList); saveToCloud({ mistakesNotebook: newList }); }} className="p-5 bg-red-50 text-red-500 rounded-3xl hover:bg-red-500 hover:text-white transition-all"><Trash2 className="w-7 h-7"/></button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                            <div className="mt-16 flex flex-col sm:flex-row justify-center gap-4">
+                                <button onClick={() => startSession(currentListName, false, "dictation")} className="px-10 py-5 bg-slate-900 text-white rounded-full font-black text-xl shadow-2xl hover:bg-black transition-all">开启听写测试 <Play className="inline-block ml-2 w-5 h-5 fill-current"/></button>
+                                <button onClick={() => startSession(currentListName, false, "self-test")} className="px-10 py-5 bg-indigo-600 text-white rounded-full font-black text-xl shadow-2xl shadow-indigo-200 hover:bg-indigo-700 transition-all">开启快速自测 <HelpCircle className="inline-block ml-2 w-5 h-5"/></button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            const renderResults = () => (
+                <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
+                    <div className="bg-white p-16 rounded-[4rem] shadow-2xl text-center max-w-lg w-full border border-slate-50">
+                        <Trophy className="w-32 h-32 text-amber-500 mx-auto mb-10 animate-bounce" />
+                        <h2 className="text-5xl font-black text-slate-800 mb-4 tracking-tighter">单元大功告成!</h2>
+                        <p className="text-slate-400 font-bold mb-14 text-xl">已记录您的进度。坚持就是胜利！</p>
+                        <button onClick={() => setMode('menu')} className="w-full py-7 bg-indigo-600 text-white rounded-[3rem] font-black text-2xl shadow-2xl shadow-indigo-100 hover:bg-indigo-700 active:scale-95 transition-all">回到主页</button>
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="antialiased select-none min-h-screen bg-slate-50 text-slate-900">
+                    {renderSettingsModal()}
+                    {mode === 'menu' && renderMenu()}
+                    {mode === 'dictation' && renderDictation()}
+                    {mode === 'self-test' && renderSelfTest()}
+                    {mode === 'study' && renderStudyMode()}
+                    {mode === 'results' && renderResults()}
+                </div>
+            );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
